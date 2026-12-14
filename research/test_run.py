@@ -16,9 +16,14 @@ from protocol import validate
 
 def sample():
     return [
-        {"seeds": [{"id": "S1", "finding": "第 2 页有基线"}], "queries": ["test 2026"],
+        {"seeds": [{"id": "S1", "finding": "第 2 页有基线"}],
+         "queries": [{"id": "R1", "target": "VLDB", "entry": "https://vldb.org/test",
+                      "date": "2025-01-01", "query": "test 2024", "status": "hit", "note": "测试命中"},
+                     {"id": "R2", "target": "VLDBJ", "entry": "https://link.springer.com/test",
+                      "date": "2025-01-01", "query": "test 2023", "status": "hit", "note": "测试期刊"}],
          "uncovered": "未覆盖流数据", "sources": [
              {"id": f"P{i}", "title": f"Test {i}", "claim": "test", "limit": "partial",
+              "origin": f"R{i}", "venue": "fixture", "year": "2023", "identifier": f"10.0000/test{i}",
               "location": "§2", "url": f"https://example.org/{i}"} for i in (1, 2)]},
         {"ideas": [{"id": "Q1", "label": "索引", "question": "是否节省 IO？", "papers": ["P1", "P2"],
                     "verification": "测试论据", "hypothesis": "减少 IO", "confounder": "热缓存",
@@ -143,6 +148,52 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.starts), 1)
         self.assertEqual(run.current()["phase"], "pending")
 
+    def test_no_pdfs_required(self):
+        self.call("start", "--no-seeds")
+        d = run.folder(run.current())
+        self.assertEqual(run.read(d / "inputs.json")["seeds"], [])
+        evidence = sample()[0]
+        evidence["seeds"] = []
+        self.submit(0, evidence)
+        self.submit(1)
+        self.submit(2)
+        report = (d / "report.md").read_text(encoding="utf-8")
+        self.assertIn("发现途径 R1", report)
+        self.assertIn("VLDBJ", report)
+        self.choose("expand")
+        self.assertEqual(run.read(run.folder(run.current()) / "inputs.json")["seeds"], [])
+
+    def test_independent_search_and_provenance(self):
+        seeds = {"seeds": [{"id": "S1"}]}
+        for changes in ({"status": "blocked"}, {"target": "ICDE"}, {"entry": "https://www.vldb.org/other"}):
+            evidence = sample()[0]
+            evidence["queries"][1].update(changes)
+            if "status" in changes:
+                evidence["sources"][1]["origin"] = "S1"
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "独立检索"):
+                validate(0, evidence, seeds, [])
+        evidence = sample()[0]
+        evidence["queries"][1]["status"] = "empty"
+        evidence["sources"][1]["origin"] = "S1"
+        validate(0, evidence, seeds, [])
+        evidence["sources"][1]["origin"] = "R99"
+        with self.assertRaisesRegex(ValueError, "未登记"):
+            validate(0, evidence, seeds, [])
+        evidence["sources"][1].update(origin="S1", identifier="https://doi.org/10.0000/TEST1")
+        with self.assertRaisesRegex(ValueError, "重复"):
+            validate(0, evidence, seeds, [])
+
+    def test_unrelated_search_cannot_support_seed_only_hypothesis(self):
+        evidence, ideas, _ = sample()
+        evidence["queries"][1]["status"] = "empty"
+        evidence["sources"][1]["origin"] = "S1"
+        evidence["sources"].append(dict(evidence["sources"][1], id="P3", origin="citation",
+                                       identifier="10.0000/test3", title="Test 3", url="https://example.org/3"))
+        validate(0, evidence, {"seeds": evidence["seeds"]}, [])
+        ideas["ideas"][0]["papers"] = ["P2", "P3"]
+        with self.assertRaisesRegex(ValueError, "独立检索"):
+            validate(1, ideas, {"history": []}, [evidence])
+
     def test_restore_receipt_after_interrupted_write(self):
         with patch.object(run, "bind", side_effect=OSError("interrupt")), self.assertRaises(OSError):
             self.call("start")
@@ -195,7 +246,9 @@ class Flow(unittest.TestCase):
             self.choose("focus", "Q1")
         self.choose("expand")
         self.call("next")
-        self.submit(0)
+        evidence = sample()[0]
+        evidence["seeds"] = []
+        self.submit(0, evidence)
         with self.assertRaisesRegex(ValueError, "曾被拒绝"):
             self.submit(1)
         self.assertEqual(len(self.starts), 5)
