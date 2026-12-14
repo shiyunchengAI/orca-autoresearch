@@ -1,3 +1,49 @@
+# Orca Multi-Agent Autoresearch (Codex + 反重力 Antigravity + Claude)
+
+本项目基于 [karpathy/autoresearch](https://github.com/karpathy/autoresearch) 深度定制，专为 **[Orca ADE](https://github.com/stablyai/orca)** 打造——支持在独立的 **Git Worktree** 中同时并行调度 **Claude Code (`claude`)**、**反重力 Google Antigravity (`agy`)** 与 **OpenAI Codex (`codex`)** 进行高质量、防作弊的异构多智能体自动化实验（Autoresearch）。
+
+## 新增多智能体架构文件
+- `AGENTS.md` / `CLAUDE.md`：三大 CLI 智能体统一加载的实验契约（读写边界、防指标作弊规范、跨 Worktree 共享经验池协议与异构角色分工）。
+- `eval.sh`：防篡改机械评估脚本（自动校验不可变文件 `git diff`、强制单轮超时保护、统一提取客观指标）。
+- `orca_launch.sh`：一键初始化跨 Worktree 共享账本（`/tmp/orca-autoresearch-shared/`，防止 `git reset --hard` 导致失败经验丢失）并通过 `orca orchestration worker-start` 同时拉起三大智能体。
+
+## 快速开始
+
+### 1. 安装前置工具
+```bash
+# 1. 安装 Orca ADE (macOS)
+brew install --cask stablyai/orca/orca
+
+# 2. 安装三大 CLI 并各自登录一次
+curl -fsSL https://claude.ai/install.sh | bash          # claude
+npm install -g @openai/codex                             # codex
+curl -fsSL https://antigravity.google/cli/install.sh | bash  # agy
+
+# 3. 全局安装 Orca 编排技能与 Autoresearch 技能
+npx skills add stablyai/orca --skill orca-cli --skill orchestration -g -y
+npx skills add uditgoenka/autoresearch -g -y
+```
+
+### 2. 启动多智能体并行 Autoresearch
+1. 克隆本仓库并准备数据：`uv sync && uv run prepare.py`
+2. 在 **Orca** 中打开本仓库，开启 **Settings → Experimental → Orchestration**。
+3. 在 Orca 终端直接一键并发派发 3 个异构 Worktree Worker：
+   ```bash
+   chmod +x eval.sh orca_launch.sh
+   ./orca_launch.sh
+   ```
+   *(或者在 Orca 主控对话框中输入 `/orchestration`，让主控 Agent 按 `AGENTS.md` 调度 `claude`、`antigravity` 和 `codex` 并行实验与交叉审计。)*
+4. 实时查看多智能体共享实验账本：
+   ```bash
+   column -t -s $'\t' /tmp/orca-autoresearch-shared/results.tsv
+   cat /tmp/orca-autoresearch-shared/lessons.md
+   ```
+
+> **如何迁移到你自己的业务代码/其他项目？**
+> 只需将 `eval.sh` 中的 `uv run train.py` 替换为你项目的基准测试命令，并在 `AGENTS.md` / `program.md` 中声明允许修改的源码目录即可。
+
+---
+
 # autoresearch
 
 ![teaser](progress.png)
