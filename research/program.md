@@ -11,23 +11,22 @@ Local 指执行工作区、编排与文件所在机器。联网检索、模型 A
 
 ## 首次打开
 
-若 Mac 上已有这个仓库，将最新 Git bundle 下载到 Mac 的 Downloads。先结束旧版活动批次，保留原报告。再在仓库根目录执行下列命令。Git 只允许快进更新，遇到分叉时停止。
+Mac 与 A40 共用 [同一个 GitHub 仓库](https://github.com/shiyunchengAI/orca-autoresearch/tree/research/multimodal-db)。在 Orca 的 Local Mac 打开本地仓库，使用科研分支。论文目录只作为输入。若本地已经有这个仓库，直接复用。只有服务器有副本时，在 Mac 终端首次克隆并添加到 Orca。
 
 ```bash
-git fetch ~/Downloads/orca-autoresearch-multimodal-db.bundle refs/heads/research/multimodal-db
-if git show-ref --verify --quiet refs/heads/research/multimodal-db
-then
-    git switch research/multimodal-db && git merge --ff-only FETCH_HEAD
-else
-    git switch -c research/multimodal-db FETCH_HEAD
-fi
+git clone -b research/multimodal-db https://github.com/shiyunchengAI/orca-autoresearch.git ~/orca-autoresearch &&
+orca repo add --environment local --path "$HOME/orca-autoresearch"
 ```
 
-若 Mac 上还没有仓库，可直接从同一份 bundle 克隆。Orca 选择 Local Mac，添加刚克隆的项目。bundle 属于本地快照，克隆后 origin 指向该文件。
+已有本地副本时，先检查工作区是否干净、有无进行中的科研批次、origin 是否指向本仓库。若之前从离线包克隆，确认 origin 指向旧包后用 `git remote set-url origin https://github.com/shiyunchengAI/orca-autoresearch.git` 切回 GitHub。保留既有成果，待当前批次结束后在本地仓库根目录更新。首次切换时 Git 会跟踪同名远端分支。若有分叉，停止并检查差异。
 
 ```bash
-git clone -b research/multimodal-db ~/Downloads/orca-autoresearch-multimodal-db.bundle ~/orca-autoresearch
+git fetch origin &&
+git switch research/multimodal-db &&
+git merge --ff-only origin/research/multimodal-db
 ```
+
+在这个本地工作区新建 Codex 会话。先用 `uname -s` 确认是 Darwin，用 `git branch --show-current` 确认是 `research/multimodal-db`。
 
 需要 Python 3.9 以上、Git、可用的 Orca CLI 和本机三个已登录的 Agent。无需准备训练依赖。以下三条命令不派发任务。第一条只跑模拟用例。第二条检查分支、工作区和 Agent 列表。第三条只扫描本地 PDF 文件名，并列出可能可复用的旧报告。默认论文目录是 `~/Desktop/湖南大学重要文件保存/论文/AI数据库`。
 
