@@ -15,33 +15,33 @@ JOURNALS = ("TODS", "VLDBJ", "TKDE", "TOIS", "TPAMI", "TMM", "TIST")
 PORTALS = ("acm.org", "sigmod.org", "ieee.org", "vldb.org", "springer.com",
            "dblp.org", "openalex.org", "crossref.org", "thecvf.com", "usenix.org")
 PROMPTS = (
-    f"""先按数据库问题独立检索会议与期刊，分别使用主题词和同义词，不依赖用户论文的标题、作者或引文。
-会议路线可选 {', '.join(CONFERENCES)}。期刊路线可选 {', '.join(JOURNALS)}。
-优先数据库领域，必要时查相邻学科。至少两个不同入口，来自 {', '.join(PORTALS)} 或其子域。
+    f"""先从实际工作负载、失败现象、矛盾结果或新应用需求出发，独立检索会议与期刊。
+探索方向、会刊与入口均开放。会议示例 {', '.join(CONFERENCES)}。期刊示例 {', '.join(JOURNALS)}。
+至少两个不同入口，可用其他学科的正式来源。每条查询的 route 填 conference 或 journal。
 queries 每次记录 R1、R2…、目标会议或期刊、实际查询入口 URL、检索式与年份范围、日期和筛选说明。
 状态 hit 表示纳入原文，empty 表示完成检索但无合格工作，blocked 表示无法查询，应换入口重查。
 另可沿引文、预印本、历史报告和用户种子扩展。种子为空时输出 seeds 空数组。
 来源 origin 填对应的 R 编号、S 编号、citation、prior 或 preprint。venue 写实际发表处，year 写年份字符串。
 独立检索纳入的论文需在会议或期刊正文核实，区分主会、研讨会、预印本，注明正式 DOI 或其他稳定标识。
 同一工作有多个版本只留一条，尽量采用正式版。检查上一轮拒绝原因。
-范围含表示与存储、索引、混合查询与优化、流处理与更新、事务、分布式、评测和治理。
-区分多模型与多模态。按本轮目标选切口，标出漏查方向。试跑最多精读 8 篇外部文献。
+区分多模型与多模态。标出漏查方向，并主动寻找推翻当前判断的证据。试跑最多精读 8 篇外部文献。
 至少两篇不同原始文献，核对标题、链接和正文位置。无法读取的种子要逐个记录原因。
 sources 用 P1、P2…，可加更多条。只写已查证证据，真实不足则报告失败。""",
     """读取上游文献表，独立复核原文，查最相近论文和反例，比较数据、基线与适用边界。
-提出 1 至 3 个可证伪问题，每个关联至少两篇复核过的论文，至少一篇来自独立会议或期刊检索。
+每个候选关联至少两篇复核过的论文，至少一篇来自独立会议或期刊检索。
 核对发表处、版本、检索记录与原文是否对应。不能用同一工作不同版本充数。Q1、Q2…按建议优先级排序。
-与过去被否定的问题进行语义去重。聚焦轮以选中问题为线索，具体化为可执行方案。
-写明证伪条件、混淆因素、可测指标。将既有结论和推测分开。""",
+与历史同阶段否决记录进行语义去重。写明证伪条件、混淆因素和可测指标。将已有结果和推测分开。""",
     """独立审查每个问题，换关键词或索引检索最强相关工作，核对反例及证据位置，指出可能导致拒稿的理由。
 检查相邻领域是否已有等价问题。区分未检出、未能访问与确有反证。证据不足时标为 REVISE。
-逐个返回 KEEP（值得进一步查证）、REVISE（需补证）、REJECT（已有覆盖或逻辑缺陷）。
-KEEP 不等于已证明新颖。每项必须记录查新查询式、最接近工作的原文链接和证据位置。
-给出最佳 KEEP 的编号，若没有则填 NONE。reason 和 risk 是给用户的一句话，各不超过 35 字。""",
+为每一维给出 SUPPORTED（有可复查支持）、OPEN（证据不足或当前条件未落实）或 REFUTED（直接反证）。
+注明理由及证据编号，使用该候选引用的 P 编号，或用 REVIEW 指代本次查新原文。仅 OPEN 可用空证据列表。
+证据不足不等于被推翻。每个候选写出最小补证动作与改变结论的条件。
+程序由各维生成结论。全部 SUPPORTED 才可 KEEP。有 REFUTED 则 REJECT，其他为 REVISE。
+给出最佳 KEEP 的编号，若没有则填 NONE。reason、risk、action 分别写给用户的理由、最大不确定性和足以改判的最小测试，各不超过 20 字。""",
 )
 SCHEMAS = (
     {"seeds": [{"id": "S1", "finding": "论文贡献及原文位置，或不可读原因"}],
-     "queries": [{"id": "R1", "target": "会议或期刊缩写", "entry": "实际检索页面 URL",
+     "queries": [{"id": "R1", "target": "会议或期刊缩写", "route": "conference/journal", "entry": "实际检索页面 URL",
                   "query": "检索式与时间范围", "date": "YYYY-MM-DD", "status": "hit/empty/blocked",
                   "note": "筛选依据或受阻原因"}], "uncovered": "未覆盖范围",
      "sources": [{"id": "P1", "title": "题名", "origin": "来源编号或渠道", "venue": "发表处及类别",
@@ -50,12 +50,56 @@ SCHEMAS = (
     {"ideas": [{"id": "Q1", "label": "方向简称", "question": "科研问题", "papers": ["P1", "P2"],
                 "verification": "逐篇复核及差异", "hypothesis": "假设", "confounder": "替代解释",
                 "baseline": "基线与数据", "metric": "指标", "falsifier": "证伪条件",
-                "plan": "最小实验方案和资源估计"}]},
-    {"reviews": [{"id": "Q1", "verdict": "KEEP/REVISE/REJECT", "query": "查新检索式与日期",
+                "plan": "最低成本验证与资源估计"}]},
+    {"reviews": [{"id": "Q1", "query": "查新检索式与日期", "next_test": "最小补证动作与改变结论的条件",
                   "url": "最接近的论文 URL", "location": "原文位置", "objection": "最强反证",
                   "rationale": "判定依据与补证要求"}],
-     "recommend": "Q1 或 NONE", "reason": "推荐理由", "risk": "主要不确定性"},
+     "recommend": "Q1 或 NONE", "reason": "推荐理由", "risk": "主要不确定性", "action": "最低成本的改判测试"},
 )
+
+CRITERIA = {
+    "problem": {
+        "reality": "现象是否在明确的真实或代表性负载中出现，是否排除了测量伪差？",
+        "impact": "影响谁、出现频率和损失多大，解决后能改变什么决策？",
+        "gap": "最强已有工作在相同条件下仍未回答什么？结论相反时差异来自哪里？",
+        "testability": "能否取得数据、基线和观测手段，区分主要解释，失败是否也能回答问题？",
+    },
+    "idea": {
+        "mechanism": "方案是否作用于已定位的瓶颈，成立的必要条件和可观察预测是什么？",
+        "advantage": "相比最强基线和最简单替代方案，独特增量是什么？",
+        "headroom": "理想上限能否覆盖新增开销并达到有意义的净收益，质量约束能否保持？",
+        "resources": "数据、实现、显存、时间和费用是否支持最小验证，估计依据是什么？",
+        "discrimination": "对照、消融、重复测量与停止条件能否区分真实机制、噪声和替代解释？",
+    },
+}
+DETAILS = {
+    "problem": {"impact": "工作负载、受影响对象、频率和损失的证据或缺口",
+                "gap": "最接近工作已经回答和仍未回答的部分", "access": "数据、真值和测量可得性"},
+    "idea": {"method": "具体干预方法", "delta": "相对强基线及简单替代的区别",
+             "headroom": "收益上界、额外成本及假设依据", "resources": "最小资源需求与可得性",
+             "threshold": "最小有意义净收益与质量约束及其依据", "control": "公平对照、消融和重复测量"},
+}
+STAGE_TASK = {
+    "problem": "提出 1 至 3 个独立于具体方法的科研问题。先验证问题是否存在、重要、未解且可回答。补证时回应原争议。",
+    "idea": "针对 inputs.json 的 problem 原样复制 question，给出 1 至 3 个不同方法。拒绝的方法可替换，保留原问题。先设计最便宜、最可能推翻方案的测试。"
+}
+
+
+def schema(step, stage):
+    if step == 0:
+        return SCHEMAS[0]
+    if step == 1:
+        return {"ideas": [{**SCHEMAS[1]["ideas"][0], **DETAILS[stage]}]}
+    checks = {k: {"state": "SUPPORTED/OPEN/REFUTED", "basis": "说明证据如何支持结论或缺什么",
+                  "refs": ["P1"]} for k in CRITERIA[stage]}
+    return {**SCHEMAS[2], "reviews": [{**SCHEMAS[2]["reviews"][0], "checks": checks}]}
+
+
+def verdict(review):
+    states = {check["state"] for check in review["checks"].values()}
+    if "REFUTED" in states:
+        return "REJECT"
+    return "KEEP" if states == {"SUPPORTED"} else "REVISE"
 
 
 def require(condition, message):
@@ -73,12 +117,12 @@ def check_shape(value, template, field="root"):
         for k, sub in template.items():
             check_shape(value.get(k), sub, k)
     elif isinstance(template, list):
-        require(isinstance(value, list) and (value or field == "seeds"), f"{field} 应为有效清单")
+        require(isinstance(value, list) and (value or field in ("seeds", "refs")), f"{field} 应为有效清单")
         for v in value:
             check_shape(v, template[0], field)
     else:
         require(isinstance(value, str) and value.strip() and value == value.strip()
-                and (field in ("id", "papers") or value != template)
+                and (field in ("id", "papers", "refs") or value != template)
                 and value.casefold() not in {"todo", "tbd", "待核验", "未知", "..."},
                 f"{field} 缺失或仍为占位内容")
         if field in ("url", "entry"):
@@ -112,13 +156,15 @@ def audit_search(data):
         require((ref in used) == (q["status"] == "hit"), "检索命中与收录论文不对应")
         require(date.fromisoformat(q["date"]) <= date.today(), "检索日期不能晚于今天")
         target = q["target"]
-        require(target in CONFERENCES + JOURNALS, f"请核对检索目标 {target}")
+        route = q["route"]
+        require(route in routes, "请注明会议或期刊路线")
+        if target in CONFERENCES + JOURNALS:
+            require(route == ("conference" if target in CONFERENCES else "journal"), "请核对独立检索路线")
         if q["status"] == "blocked":
             continue
         host = urlsplit(q["entry"]).hostname.lower()
         portal = next((domain for domain in PORTALS if host == domain or host.endswith("." + domain)), None)
-        require(portal, "请用指定的出版平台或学术索引记录独立检索入口")
-        routes["conference" if target in CONFERENCES else "journal"].add(portal)
+        routes[route].add(portal or host.removeprefix("www."))
     require(all(routes.values()) and len(set.union(*routes.values())) >= 2,
             "会议和期刊须各完成独立检索，并使用两个不同入口。访问受阻不能计为零命中")
     require(used & queries.keys(), "需纳入至少一篇独立检索发现的论文")
@@ -132,7 +178,8 @@ def audit_search(data):
 
 
 def validate(step, data, inputs, previous):
-    check_shape(data, SCHEMAS[step])
+    stage = inputs.get("stage", "problem")
+    check_shape(data, schema(step, stage))
     if step == 0:
         require(set(index(data["seeds"])) == set(index(inputs["seeds"])), "种子清单不一致")
         audit_search(data)
@@ -145,21 +192,34 @@ def validate(step, data, inputs, previous):
         papers = index(previous[0]["sources"])
         ideas = index(data["ideas"])
         require(1 <= len(ideas) <= 3 and all(re.fullmatch("Q[123]", i) for i in ideas), "问题编号应为 Q1 至 Q3")
-        seen = {key(entry["question"]) for entry in inputs["history"] if entry["verdict"] == "REJECT"}
+        def identity(entry):
+            return key(entry["question"]), key(entry["method"]) if stage == "idea" else ""
+
+        # Older combined verdicts cannot tell us which of the two was rejected.
+        seen = {identity(entry) for entry in inputs["history"]
+                if entry.get("stage") == stage and entry["verdict"] == "REJECT"}
         for item in ideas.values():
             refs = set(item["papers"])
             require(len(refs) >= 2 and refs <= papers.keys(), "至少关联两篇不同且已登记的文献")
             require(any(papers[i]["origin"].startswith("R") for i in refs), "每个问题须有独立检索的文献依据")
-            question = key(item["question"])
-            require(question and question not in seen, "问题重复或曾被拒绝")
-            seen.add(question)
+            if stage == "idea":
+                require(item["question"] == inputs["problem"]["question"], "方案必须对应用户选定的问题")
+                require(key(item["method"]), "方法不能为空")
+            require(key(item["question"]) and identity(item) not in seen, "同阶段候选重复或曾被拒绝")
+            seen.add(identity(item))
             require(len(item["label"]) <= 15 and item["label"].isprintable(), "方向简称限 15 字")
     else:
         reviews = index(data["reviews"])
-        require(reviews.keys() == index(previous[1]["ideas"]).keys(), "缺失或多余的评审")
-        require(all(r["verdict"] in ("KEEP", "REVISE", "REJECT") for r in reviews.values()),
-                "未知评审结论")
-        keep = {i for i, r in reviews.items() if r["verdict"] == "KEEP"}
+        candidates = index(previous[1]["ideas"])
+        require(reviews.keys() == candidates.keys(), "缺失或多余的评审")
+        for i, review in reviews.items():
+            require(review["checks"].keys() == CRITERIA[stage].keys(), "评审维度不符")
+            for check in review["checks"].values():
+                require(check["state"] in ("SUPPORTED", "OPEN", "REFUTED"), "未知判定")
+                require(check["state"] == "OPEN" or check["refs"], "支持或否决须附证据")
+                require(set(check["refs"]) <= set(candidates[i]["papers"]) | {"REVIEW"}, "评审引用无法追溯")
+            require(review.get("verdict", verdict(review)) == verdict(review), "评审结论与分项证据矛盾")
+        keep = {i for i, r in reviews.items() if verdict(r) == "KEEP"}
         require(data["recommend"] in (keep or {"NONE"}), "推荐结果必须符合评审结论")
-        require(all(len(data[f]) <= 35 and data[f].isprintable() for f in ("reason", "risk")),
-                "理由及风险各限 35 字单行")
+        require(all(len(data[f]) <= 20 and data[f].isprintable() for f in ("reason", "risk", "action")),
+                "理由、风险和改判测试各限 20 字单行")

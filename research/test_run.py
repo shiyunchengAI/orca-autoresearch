@@ -11,26 +11,32 @@ from pathlib import Path
 from unittest.mock import patch
 
 import run
-from protocol import validate
+from protocol import CRITERIA, validate
 
 
-def sample():
+def sample(stage="problem"):
+    details = ({"impact": "扫描浪费存储带宽", "gap": "混合负载缺少对照", "access": "公开查询轨迹"}
+               if stage == "problem" else
+               {"method": "先过滤再读取", "delta": "省去无效加载", "headroom": "少读一半再扣索引开销",
+                "resources": "单机离线回放", "threshold": "维持召回率且节省一成 IO", "control": "禁用过滤并重复回放"})
+    checks = {k: {"state": "SUPPORTED", "basis": "模拟证据", "refs": ["P1"]} for k in CRITERIA[stage]}
     return [
         {"seeds": [{"id": "S1", "finding": "第 2 页有基线"}],
-         "queries": [{"id": "R1", "target": "VLDB", "entry": "https://vldb.org/test",
+         "queries": [{"id": "R1", "route": "conference", "target": "VLDB", "entry": "https://vldb.org/test",
                       "date": "2025-01-01", "query": "test 2024", "status": "hit", "note": "测试命中"},
-                     {"id": "R2", "target": "VLDBJ", "entry": "https://link.springer.com/test",
+                     {"id": "R2", "route": "journal", "target": "VLDBJ", "entry": "https://link.springer.com/test",
                       "date": "2025-01-01", "query": "test 2023", "status": "hit", "note": "测试期刊"}],
          "uncovered": "未覆盖流数据", "sources": [
              {"id": f"P{i}", "title": f"Test {i}", "claim": "test", "limit": "partial",
               "origin": f"R{i}", "venue": "fixture", "year": "2023", "identifier": f"10.0000/test{i}",
               "location": "§2", "url": f"https://example.org/{i}"} for i in (1, 2)]},
-        {"ideas": [{"id": "Q1", "label": "索引", "question": "是否节省 IO？", "papers": ["P1", "P2"],
+        {"ideas": [{**details, "id": "Q1", "label": "索引", "question": "是否节省 IO？", "papers": ["P1", "P2"],
                     "verification": "测试论据", "hypothesis": "减少 IO", "confounder": "热缓存",
                     "baseline": "scan", "metric": "IO", "falsifier": "未减少", "plan": "固定缓存"}]},
-        {"reviews": [{"id": "Q1", "verdict": "KEEP", "query": "test 2026",
+        {"reviews": [{"id": "Q1", "checks": checks, "next_test": "更换数据回放", "query": "test 2026",
                       "location": "§3", "url": "https://example.org/3", "objection": "小样本",
-                      "rationale": "可补证"}], "recommend": "Q1", "reason": "可验证", "risk": "偏差"}]
+                      "rationale": "可补证"}], "recommend": "Q1", "reason": "可验证", "risk": "偏差",
+         "action": "先查最优计划上界"}]
 
 
 class Flow(unittest.TestCase):
@@ -104,7 +110,7 @@ class Flow(unittest.TestCase):
 
     def submit(self, step, data=None):
         d = run.folder(run.current())
-        run.write(d / (run.ROLES[step] + ".json"), data or sample()[step])
+        run.write(d / (run.ROLES[step] + ".json"), data or sample(run.current()["stage"])[step])
         self.call("next")
 
     def test_pilot_decision_and_proposal(self):
@@ -118,6 +124,8 @@ class Flow(unittest.TestCase):
         self.call("next")
         self.assertEqual(self.starts, list(run.ROLES))
         self.assertEqual(run.current()["phase"], "decision")
+        self.assertIn("先查最优计划上界", run.summary(run.current()))
+        self.assertLessEqual(len(run.summary(run.current())), 150)
         report = (first / "report.md").read_text(encoding="utf-8")
         for evidence in ("D3", "Q1", "小样本", "https://example.org/2", "数据.pdf"):
             self.assertIn(evidence, report)
@@ -133,7 +141,11 @@ class Flow(unittest.TestCase):
         self.choose("select", "Q1")
         state = run.current()
         self.assertEqual(state["phase"], "closed")
-        self.assertTrue((run.folder(state) / "proposal.json").exists())
+        proposal = run.read(run.folder(state) / "proposal.json")
+        self.assertEqual(proposal["problem"]["stage"], "problem")
+        self.assertEqual(proposal["idea"]["stage"], "idea")
+        self.assertEqual(proposal["status"], "proposed_for_pilot")
+        self.assertEqual(proposal["problem_evidence"], sample()[0])
         self.assertEqual(self.pdf.read_bytes(), b"fixture")
         self.assertEqual(run.read(first / "decision.json")["choice"], "focus")
         self.assertEqual(len(set(j["workspace"] for j in state["jobs"])), 6)
@@ -239,7 +251,7 @@ class Flow(unittest.TestCase):
         self.submit(0)
         self.submit(1)
         review = sample()[2]
-        review["reviews"][0]["verdict"] = "REJECT"
+        review["reviews"][0]["checks"]["gap"]["state"] = "REFUTED"
         review["recommend"] = "NONE"
         self.submit(2, review)
         with self.assertRaises(ValueError):
@@ -252,6 +264,62 @@ class Flow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "曾被拒绝"):
             self.submit(1)
         self.assertEqual(len(self.starts), 5)
+
+    def test_open_problem_stays_in_problem_review(self):
+        self.call("start")
+        self.submit(0)
+        self.submit(1)
+        review = sample()[2]
+        review["reviews"][0]["checks"]["testability"].update(state="OPEN", refs=[])
+        with self.assertRaisesRegex(ValueError, "推荐"):
+            self.submit(2, review)
+        review["recommend"] = "NONE"
+        self.submit(2, review)
+        self.assertEqual(run.current()["history"][-1]["verdict"], "REVISE")
+        self.choose("focus", "Q1")
+        self.assertEqual(run.current()["stage"], "problem")
+
+    def test_rejected_method_does_not_reject_problem(self):
+        self.call("start")
+        for i in range(3):
+            self.submit(i)
+        self.choose("focus", "Q1")
+        self.call("next")
+        self.submit(0)
+        self.submit(1)
+        review = sample("idea")[2]
+        review["reviews"][0]["checks"]["headroom"]["state"] = "REFUTED"
+        review["recommend"] = "NONE"
+        self.submit(2, review)
+        with self.assertRaisesRegex(ValueError, "分别通过"):
+            self.choose("select", "Q1")
+        self.choose("focus", "Q1")
+        self.call("next")
+        self.submit(0)
+        with self.assertRaisesRegex(ValueError, "曾被拒绝"):
+            self.submit(1)
+        replacement = sample("idea")[1]
+        replacement["ideas"][0]["method"] = "批量合并相邻读取"
+        self.submit(1, replacement)
+        self.submit(2)
+        self.assertEqual([r["verdict"] for r in run.current()["history"]], ["KEEP", "REJECT", "KEEP"])
+        self.choose("select", "Q1")
+        self.assertEqual(run.current()["phase"], "closed")
+
+    def test_open_venues_and_invalid_evidence(self):
+        papers, ideas, review = sample()
+        papers["queries"][0].update(target="ACL", entry="https://aclanthology.org/events/acl-2025/")
+        validate(0, papers, {"seeds": papers["seeds"]}, [])
+        check = review["reviews"][0]["checks"]["impact"]
+        for bad in ([], ["P999"]):
+            check["refs"] = bad
+            with self.assertRaises(ValueError):
+                validate(2, review, {}, [papers, ideas])
+        check["refs"] = ["P1"]
+        check["state"] = "OPEN"
+        review["reviews"][0]["verdict"] = "KEEP"
+        with self.assertRaisesRegex(ValueError, "矛盾"):
+            validate(2, review, {}, [papers, ideas])
 
     def test_unknown_evidence_and_missing_review(self):
         a, b, c = sample()
