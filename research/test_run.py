@@ -11,17 +11,24 @@ from pathlib import Path
 from unittest.mock import patch
 
 import run
-from protocol import CRITERIA, validate
+from protocol import CRITERIA, DIAGNOSTICS, SKILLS, validate
 
 
 def sample(stage="problem"):
-    details = ({"impact": "扫描浪费存储带宽", "gap": "混合负载缺少对照", "access": "公开查询轨迹"}
+    details = ({"impact": "扫描浪费存储带宽", "knowledge": "区分计算与传输瓶颈", "gap": "混合负载缺少对照", "access": "公开查询轨迹"}
                if stage == "problem" else
-               {"method": "先过滤再读取", "delta": "省去无效加载", "headroom": "少读一半再扣索引开销",
+               {"method": "先过滤再读取", "cause": "无效行过多", "insight": "命中信息可提前获得",
+                "prediction": "固定缓存时收益随无效行比例升高", "boundary": "全量命中时失效", "delta": "省去无效加载", "headroom": "少读一半再扣索引开销",
                 "resources": "单机离线回放", "threshold": "维持召回率且节省一成 IO", "control": "禁用过滤并重复回放"})
     checks = {k: {"state": "SUPPORTED", "basis": "模拟证据", "refs": ["P1"]} for k in CRITERIA[stage]}
+    diagnostic = {k: {"score": "2", "basis": "模拟理由 " + k} for k in DIAGNOSTICS[stage]}
+    analysis = {"diagnostics": diagnostic, "branches": {"support": "加样本", "fail": "回查模型", "uncertain": "查方差"}}
+    if stage == "idea":
+        analysis.update(potential="可小试", evidence="仅有设计", readiness="未就绪")
+        for item in diagnostic.values():
+            item["scope"] = "设计"
     return [
-        {"seeds": [{"id": "S1", "finding": "第 2 页有基线"}],
+        {"skill": SKILLS[stage], "seeds": [{"id": "S1", "finding": "第 2 页有基线"}],
          "queries": [{"id": "R1", "route": "conference", "target": "VLDB", "entry": "https://vldb.org/test",
                       "date": "2025-01-01", "query": "test 2024", "status": "hit", "note": "测试命中"},
                      {"id": "R2", "route": "journal", "target": "VLDBJ", "entry": "https://link.springer.com/test",
@@ -30,10 +37,10 @@ def sample(stage="problem"):
              {"id": f"P{i}", "title": f"Test {i}", "claim": "test", "limit": "partial",
               "origin": f"R{i}", "venue": "fixture", "year": "2023", "identifier": f"10.0000/test{i}",
               "location": "§2", "url": f"https://example.org/{i}"} for i in (1, 2)]},
-        {"ideas": [{**details, "id": "Q1", "label": "索引", "question": "是否节省 IO？", "papers": ["P1", "P2"],
+        {"skill": SKILLS[stage], "ideas": [{**details, "id": "Q1", "label": "索引", "question": "是否节省 IO？", "papers": ["P1", "P2"],
                     "verification": "测试论据", "hypothesis": "减少 IO", "confounder": "热缓存",
                     "baseline": "scan", "metric": "IO", "falsifier": "未减少", "plan": "固定缓存"}]},
-        {"reviews": [{"id": "Q1", "checks": checks, "next_test": "更换数据回放", "query": "test 2026",
+        {"skill": SKILLS[stage], "reviews": [{**analysis, "id": "Q1", "checks": checks, "next_test": "更换数据回放", "query": "test 2026",
                       "location": "§3", "url": "https://example.org/3", "objection": "小样本",
                       "rationale": "可补证"}], "recommend": "Q1", "reason": "可验证", "risk": "偏差",
          "action": "先查最优计划上界"}]
@@ -85,6 +92,10 @@ class Flow(unittest.TestCase):
                 self.assertEqual(json.loads(argv[argv.index("--deps") + 1]), [f"T{n}"])
             spec = Path(argv[argv.index("--spec-file") + 1]).read_text(encoding="utf-8")
             self.assertIn(role + ".json", spec)
+            stage = run.current()["stage"]
+            self.assertIn(run.skill_text(stage), spec)
+            self.assertNotIn(run.skill_text("idea" if stage == "problem" else "problem"), spec)
+            self.assertIn(SKILLS[stage]["sha256"], spec)
             self.starts.append(role)
             if self.unknown:
                 raise subprocess.TimeoutExpired(argv, 180)
@@ -146,9 +157,105 @@ class Flow(unittest.TestCase):
         self.assertEqual(proposal["idea"]["stage"], "idea")
         self.assertEqual(proposal["status"], "proposed_for_pilot")
         self.assertEqual(proposal["problem_evidence"], sample()[0])
+        for stage in ("problem", "idea"):
+            self.assertEqual(proposal[stage]["skill"], SKILLS[stage])
+            self.assertEqual(set(proposal[stage]["diagnostics"]), set(DIAGNOSTICS[stage]))
+        self.assertIn(SKILLS["problem"]["name"], report)
+        self.assertIn("科研意义", report)
+        self.assertIn("未就绪", (run.folder(state) / "report.md").read_text(encoding="utf-8"))
         self.assertEqual(self.pdf.read_bytes(), b"fixture")
         self.assertEqual(run.read(first / "decision.json")["choice"], "focus")
         self.assertEqual(len(set(j["workspace"] for j in state["jobs"])), 6)
+
+    def test_missing_or_changed_skill_stops_before_run(self):
+        with patch.object(run, "SKILL_DIR", self.root):
+            with self.assertRaisesRegex(ValueError, "Skill"):
+                self.call("start")
+            for stage, expected in SKILLS.items():
+                path = self.root / expected["name"] / "SKILL.md"
+                path.parent.mkdir()
+                path.write_text("wrong version")
+                with self.assertRaisesRegex(ValueError, "Skill"):
+                    run.skill_text(stage)
+        self.assertFalse(run.current())
+        self.assertFalse(self.starts)
+
+    def test_each_handoff_matches_stage_and_skill(self):
+        self.call("start")
+        for i in range(3):
+            data = sample()[i]
+            for bad in (None, dict(SKILLS["problem"], sha256="deadbeef"), SKILLS["idea"]):
+                data["skill"] = bad
+                with self.assertRaisesRegex(ValueError, "Skill"):
+                    self.submit(i, data)
+                self.assertEqual(len(self.starts), i + 1)
+            self.submit(i)
+
+    def test_skill_diagnostics_required_and_noncompensating(self):
+        for stage in ("problem", "idea"):
+            a, b, c = sample(stage)
+            row = c["reviews"][0]
+            diag = row["diagnostics"]
+            self.assertEqual(len(diag), 7 if stage == "problem" else 10)
+            first = next(iter(diag))
+            one = diag.pop(first)
+            with self.assertRaises(ValueError):
+                validate(2, c, {"stage": stage}, [a, b])
+            diag[first] = one
+            for bad in ("3", "0"):
+                one["score"] = bad
+                with self.assertRaises(ValueError):
+                    validate(2, c, {"stage": stage}, [a, b])
+            one["score"] = "2"
+            del row["branches"]["uncertain"]
+            with self.assertRaises(ValueError):
+                validate(2, c, {"stage": stage}, [a, b])
+
+    def test_scientific_gap_distinct_from_real_world_impact(self):
+        self.call("start")
+        self.submit(0)
+        self.submit(1)
+        review = sample()[2]
+        row = review["reviews"][0]
+        row["checks"]["knowledge"].update(state="OPEN", refs=[])
+        row["diagnostics"]["knowledge"]["score"] = "未知"
+        row["diagnostics"]["fit"]["score"] = "未知"
+        review["recommend"] = "NONE"
+        self.submit(2, review)
+        self.assertEqual(run.current()["history"][-1]["verdict"], "REVISE")
+        self.choose("focus", "Q1")
+        self.assertEqual(run.current()["stage"], "problem")
+
+    def test_idea_cannot_move_goalposts_or_bypass_design_review(self):
+        self.call("start")
+        for step in range(3):
+            self.submit(step)
+        self.choose("focus", "Q1")
+        self.call("next")
+        self.submit(0)
+        _, ideas, review = sample("idea")
+        ideas["ideas"][0]["metric"] = "吞吐量"
+        with self.assertRaisesRegex(ValueError, "指标"):
+            self.submit(1, ideas)
+        self.submit(1)
+        row = review["reviews"][0]
+        row["diagnostics"]["alternatives"]["score"] = "未知"
+        with self.assertRaisesRegex(ValueError, "discrimination"):
+            self.submit(2, review)
+        row["checks"]["discrimination"].update(state="OPEN", refs=[])
+        review["recommend"] = "NONE"
+        self.submit(2, review)
+        with self.assertRaisesRegex(ValueError, "分别通过"):
+            self.choose("select", "Q1")
+        self.assertEqual(run.current()["problem"]["verdict"], "KEEP")
+
+    def test_personal_unknowns_do_not_disprove_problem(self):
+        papers, ideas, review = sample()
+        row = review["reviews"][0]
+        row["diagnostics"]["fit"]["score"] = "未知"
+        row["diagnostics"]["durability"]["score"] = "1"
+        validate(2, review, {"stage": "problem"}, [papers, ideas])
+        self.assertEqual(run.verdict(row), "KEEP")
 
     def test_timeout_never_resubmits(self):
         self.unknown = True
@@ -252,6 +359,7 @@ class Flow(unittest.TestCase):
         self.submit(1)
         review = sample()[2]
         review["reviews"][0]["checks"]["gap"]["state"] = "REFUTED"
+        review["reviews"][0]["diagnostics"]["gap"]["score"] = "0"
         review["recommend"] = "NONE"
         self.submit(2, review)
         with self.assertRaises(ValueError):
