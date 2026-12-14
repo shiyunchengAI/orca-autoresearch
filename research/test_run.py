@@ -1,0 +1,214 @@
+"""离线检验。所有 Orca 进程、论文和结果都是测试替身。"""
+
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import run
+from protocol import validate
+
+
+def sample():
+    return [
+        {"seeds": [{"id": "S1", "finding": "第 2 页有基线"}], "queries": ["test 2026"],
+         "uncovered": "未覆盖流数据", "sources": [
+             {"id": f"P{i}", "title": f"Test {i}", "claim": "test", "limit": "partial",
+              "location": "§2", "url": f"https://example.org/{i}"} for i in (1, 2)]},
+        {"ideas": [{"id": "Q1", "label": "索引", "question": "是否节省 IO？", "papers": ["P1", "P2"],
+                    "verification": "测试论据", "hypothesis": "减少 IO", "confounder": "热缓存",
+                    "baseline": "scan", "metric": "IO", "falsifier": "未减少", "plan": "固定缓存"}]},
+        {"reviews": [{"id": "Q1", "verdict": "KEEP", "query": "test 2026",
+                      "location": "§3", "url": "https://example.org/3", "objection": "小样本",
+                      "rationale": "可补证"}], "recommend": "Q1", "reason": "可验证", "risk": "偏差"}]
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.papers = self.root / "文献 目录"
+        self.papers.mkdir()
+        self.pdf = self.papers / "数据.pdf"
+        self.pdf.write_bytes(b"fixture")
+        (self.papers / "论文副本.pdf").write_bytes(b"fixture")
+        self.prior = self.root / "第一轮.md"
+        self.prior.write_text("history", encoding="utf-8")
+        self.starts = []
+        self.done = True
+        self.unknown = False
+        self.wrong = False
+        mocks = [patch.object(run, "HOME", self.root / "data"),
+                 patch.object(run, "PAPERS", self.papers),
+                 patch.object(run.platform, "system", return_value="Darwin"),
+                 patch.object(run, "git", side_effect=lambda *args: "" if args[0] == "status" else run.BRANCH),
+                 patch.object(run.subprocess, "run", side_effect=self.fake)]
+        for m in mocks:
+            m.start()
+            self.addCleanup(m.stop)
+
+    def fake(self, argv, **kwargs):
+        self.assertEqual(argv[-3:], ["--environment", "local", "--json"])
+        self.assertNotIn("--on", argv)
+        cmd = argv[2]
+        n = len(self.starts)
+        if cmd == "current":
+            result = {"worktree": {"hostId": "local", "path": str(run.ROOT), "id": "root"}}
+        elif cmd == "installed":
+            result = {"agents": [{"id": r} for r in run.ROLES]}
+        elif cmd == "run-current":
+            result = {"runId": None}
+        elif cmd == "run-create":
+            result = {"runId": "run-1"}
+        elif cmd == "worker-start":
+            self.assertEqual(argv[argv.index("--worktree") + 1], "new-child")
+            role = argv[argv.index("--agent") + 1]
+            self.assertEqual(role, run.ROLES[n % 3])
+            if n:
+                self.assertEqual(json.loads(argv[argv.index("--deps") + 1]), [f"T{n}"])
+            spec = Path(argv[argv.index("--spec-file") + 1]).read_text(encoding="utf-8")
+            self.assertIn(role + ".json", spec)
+            self.starts.append(role)
+            if self.unknown:
+                raise subprocess.TimeoutExpired(argv, 180)
+            result = {"taskId": f"T{n+1}", "dispatchId": f"D{n+1}", "agent": role,
+                      "runId": "run-1", "state": "ready"}
+        elif cmd == "worker-show":
+            result = {"dispatchId": f"D{n}", "taskId": f"T{n}", "runId": "run-1",
+                      "workspace": "root" if self.wrong else f"W{n}",
+                      "state": "succeeded" if self.done else "ready"}
+        elif cmd == "task-list":
+            result = {"tasks": [{"id": f"T{n}", "status": "completed" if self.done else "dispatched"}]}
+        else:
+            self.fail(cmd)
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "result": result}), "")
+
+    def call(self, *args):
+        with patch.object(sys, "argv", ["run.py", *args]), redirect_stdout(io.StringIO()):
+            run.main()
+
+    def choose(self, *args):
+        with patch("builtins.input", return_value="YES"), patch.object(sys.stdin, "isatty", return_value=True):
+            self.call("choose", *args)
+
+    def submit(self, step, data=None):
+        d = run.folder(run.current())
+        run.write(d / (run.ROLES[step] + ".json"), data or sample()[step])
+        self.call("next")
+
+    def test_pilot_decision_and_proposal(self):
+        self.call("start", "--prior", str(self.prior))
+        first = run.folder(run.current())
+        inputs = run.read(first / "inputs.json")
+        self.assertEqual(inputs["prior"][0]["path"], str(self.prior))
+        self.assertEqual(len(inputs["seeds"]), 1)
+        for i in range(3):
+            self.submit(i)
+        self.call("next")
+        self.assertEqual(self.starts, list(run.ROLES))
+        self.assertEqual(run.current()["phase"], "decision")
+        report = (first / "report.md").read_text(encoding="utf-8")
+        for evidence in ("D3", "Q1", "小样本", "https://example.org/2", "数据.pdf"):
+            self.assertIn(evidence, report)
+        with patch.object(sys.stdin, "isatty", return_value=False), self.assertRaises(ValueError):
+            self.call("choose", "expand")
+        with self.assertRaises(ValueError):
+            self.choose("select", "Q1")
+        self.choose("focus", "Q1")
+        self.assertEqual(len(self.starts), 3)
+        self.call("next")
+        for i in range(3):
+            self.submit(i)
+        self.choose("select", "Q1")
+        state = run.current()
+        self.assertEqual(state["phase"], "closed")
+        self.assertTrue((run.folder(state) / "proposal.json").exists())
+        self.assertEqual(self.pdf.read_bytes(), b"fixture")
+        self.assertEqual(run.read(first / "decision.json")["choice"], "focus")
+        self.assertEqual(len(set(j["workspace"] for j in state["jobs"])), 6)
+
+    def test_timeout_never_resubmits(self):
+        self.unknown = True
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.call("start")
+        self.call("next")
+        with self.assertRaises(ValueError):
+            self.call("start")
+        self.assertEqual(len(self.starts), 1)
+        self.assertEqual(run.current()["phase"], "pending")
+
+    def test_restore_receipt_after_interrupted_write(self):
+        with patch.object(run, "bind", side_effect=OSError("interrupt")), self.assertRaises(OSError):
+            self.call("start")
+        self.call("recover")
+        self.assertEqual(run.current()["jobs"][0]["dispatchId"], "D1")
+        self.assertEqual(self.starts, ["antigravity"])
+
+    def test_failed_validation_preserves_phase(self):
+        self.call("start")
+        data = sample()[0]
+        data["sources"][1]["title"] = data["sources"][0]["title"]
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.submit(0, data)
+        self.assertEqual(run.current()["phase"], "waiting")
+        self.assertEqual(len(self.starts), 1)
+        self.submit(0)
+        self.assertEqual(len(self.starts), 2)
+
+    def test_no_worker_on_linux(self):
+        with patch.object(run.platform, "system", return_value="Linux"):
+            self.call("plan")
+            with self.assertRaisesRegex(ValueError, "Mac"):
+                self.call("start")
+            run.subprocess.run.assert_not_called()
+
+    def test_wrong_workspace_unsettled_and_changed_evidence(self):
+        self.call("start")
+        self.done = False
+        with self.assertRaisesRegex(ValueError, "未验收"):
+            self.submit(0)
+        self.done, self.wrong = True, True
+        with self.assertRaisesRegex(ValueError, "独立工作树"):
+            self.call("next")
+        self.wrong = False
+        self.call("next")
+        (run.folder(run.current()) / "antigravity.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "已验收文件"):
+            self.submit(1)
+        self.assertEqual(self.starts, ["antigravity", "codex"])
+
+    def test_reject_remembered(self):
+        self.call("start")
+        self.submit(0)
+        self.submit(1)
+        review = sample()[2]
+        review["reviews"][0]["verdict"] = "REJECT"
+        review["recommend"] = "NONE"
+        self.submit(2, review)
+        with self.assertRaises(ValueError):
+            self.choose("focus", "Q1")
+        self.choose("expand")
+        self.call("next")
+        self.submit(0)
+        with self.assertRaisesRegex(ValueError, "曾被拒绝"):
+            self.submit(1)
+        self.assertEqual(len(self.starts), 5)
+
+    def test_unknown_evidence_and_missing_review(self):
+        a, b, c = sample()
+        b["ideas"][0]["papers"] = ["P1", "P99"]
+        with self.assertRaisesRegex(ValueError, "文献"):
+            validate(1, b, {"history": []}, [a])
+        c["reviews"][0]["id"] = "Q2"
+        with self.assertRaisesRegex(ValueError, "评审"):
+            validate(2, c, {}, [a, b])
+
+
+if __name__ == "__main__":
+    unittest.main()
